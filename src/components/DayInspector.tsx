@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Pin,
   Plus,
+  SkipForward,
   X,
 } from 'lucide-react';
 import type { DayPlan, DayType, ISODate, SelfAssessment } from '../types/planner';
@@ -20,6 +21,7 @@ export interface DayInspectorProps {
   onSetDayType: (date: ISODate, dayTypeId: string, options?: { pin?: boolean }) => void;
   onUpdateDay: (date: ISODate, patch: Partial<DayPlan>) => void;
   onTogglePin: (date: ISODate) => void;
+  onToggleSkip: (date: ISODate) => void;
   onToggleComplete: (date: ISODate) => void;
   onToggleTask: (date: ISODate, taskId: string) => void;
   onAddTask: (date: ISODate, label: string) => void;
@@ -39,6 +41,7 @@ export const DayInspector: React.FC<DayInspectorProps> = ({
   onSetDayType,
   onUpdateDay,
   onTogglePin,
+  onToggleSkip,
   onToggleComplete,
   onToggleTask,
   onAddTask,
@@ -125,7 +128,7 @@ export const DayInspector: React.FC<DayInspectorProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2 mt-2">
+            <div className="flex items-center flex-wrap gap-2 mt-2">
               {!isExam && !isLeave && (
                 <button
                   type="button"
@@ -139,6 +142,22 @@ export const DayInspector: React.FC<DayInspectorProps> = ({
                 >
                   <Pin className="w-3 h-3" />
                   <span>{day.pinned ? 'Pinned' : 'Pin day'}</span>
+                </button>
+              )}
+
+              {!isExam && !isLeave && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSkip(day.date)}
+                  title={day.skipped ? 'Unmark skipped day' : 'Mark day as skipped'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    day.skipped
+                      ? 'bg-[#EFECE6] dark:bg-[#252830] border-[#D6D3CB] dark:border-[#3A3E48] text-[#5C5A52] dark:text-[#C5C3BB]'
+                      : 'bg-transparent border-[#E6E5E0] dark:border-[#2A2D34] text-[#5C5A52] dark:text-[#A3A199] hover:border-[#C9C7BE] dark:hover:border-[#3D414C]'
+                  }`}
+                >
+                  <SkipForward className="w-3 h-3" />
+                  <span>{day.skipped ? 'Skipped' : 'Skip'}</span>
                 </button>
               )}
 
@@ -222,16 +241,26 @@ export const DayInspector: React.FC<DayInspectorProps> = ({
 
               {showCmsSection && (
                 <div className="space-y-2">
-                  {cmsRangeText && (
-                    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#FAF9F6] dark:bg-[#131519] border border-[#E6E5E0] dark:border-[#2A2D34]">
-                      <span className="text-[11px] text-[#7A776E] dark:text-[#8E8C84]">
-                        Auto-numbered:
-                      </span>
-                      <span className="font-mono text-xs font-medium tabular-nums text-[#1C1B18] dark:text-[#F3F2EE]">
-                        {cmsRangeText}
-                      </span>
-                    </div>
-                  )}
+                  <div className="flex items-center flex-wrap gap-2">
+                    {cmsRangeText && (
+                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#FAF9F6] dark:bg-[#131519] border border-[#E6E5E0] dark:border-[#2A2D34]">
+                        <span className="text-[11px] text-[#7A776E] dark:text-[#8E8C84]">
+                          Auto-numbered:
+                        </span>
+                        <span className="font-mono text-xs font-medium tabular-nums text-[#1C1B18] dark:text-[#F3F2EE]">
+                          {cmsRangeText}
+                        </span>
+                      </div>
+                    )}
+
+                    {day.cmsDone !== undefined &&
+                      currentType &&
+                      day.cmsDone < currentType.cmsCount && (
+                        <div className="inline-flex items-center px-2.5 py-1 rounded-md bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                          Partial: {day.cmsDone} of {currentType.cmsCount} completed
+                        </div>
+                      )}
+                  </div>
 
                   <div>
                     <label

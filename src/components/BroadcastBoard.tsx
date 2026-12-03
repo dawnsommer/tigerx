@@ -57,13 +57,21 @@ function getMonthBadge(date: ISODate, isFirstInGrid: boolean): string | null {
   return null;
 }
 
-function formatCmsTag(day: DayPlan): string | null {
+function formatCmsTag(day: DayPlan, dayType?: DayType): string | null {
   if (day.cmsLabel && day.cmsLabel.trim().length > 0) {
     return day.cmsLabel.trim();
   }
   if (day.cmsRange) {
     const [start, end] = day.cmsRange;
-    return start === end ? `CMS #${start}` : `CMS #${start}–${end}`;
+    const base = start === end ? `CMS #${start}` : `CMS #${start}–${end}`;
+    if (
+      day.cmsDone !== undefined &&
+      dayType &&
+      day.cmsDone < dayType.cmsCount
+    ) {
+      return `${base} (${day.cmsDone}/${dayType.cmsCount})`;
+    }
+    return base;
   }
   return null;
 }
@@ -243,13 +251,16 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                     const isExam = dayType?.role === 'exam';
                     const isLeave = dayType?.role === 'leave';
                     const isSA = Boolean(sa) || dayType?.role === 'sa';
+                    const isSkipped = Boolean(day.skipped) && !isExam;
                     const isToday = date === todayISO;
+                    const isSettledPastCompleted =
+                      date < todayISO && day.completed && !isExam && !isSkipped;
                     const isSelected = selectedDate === date;
                     const isDropTarget = dragOverDate === date && dragSourceDate !== date;
                     const dimmed = isDimmed(day, dayType);
                     const monthBadge = getMonthBadge(date, date === allDates[0]);
                     const saTag = formatSaTag(day, sa);
-                    const cmsTag = formatCmsTag(day);
+                    const cmsTag = formatCmsTag(day, dayType);
 
                     if (isExam) {
                       return (
@@ -321,11 +332,13 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                         className={`min-h-[92px] p-2.5 pl-3 rounded-xl border transition-all duration-150 relative overflow-hidden select-none flex flex-col justify-between ${
                           activeBrushId ? 'cursor-crosshair' : 'cursor-pointer'
                         } ${
-                          isLeave
-                            ? 'leave-hatch bg-[#F5F3EE]/80 dark:bg-[#16181C] border-[#E6E5E0]/90 dark:border-[#262930]'
-                            : isSA
-                              ? `${accent.bg} ${accent.border}`
-                              : 'bg-white dark:bg-[#181A1E] border-[#E6E5E0] dark:border-[#2A2D34] hover:border-[#CFCdc4] dark:hover:border-[#3B3F4A]'
+                          isSkipped
+                            ? 'bg-[#F7F6F2] dark:bg-[#15171B] border-[#E6E5E0]/85 dark:border-[#262930]'
+                            : isLeave
+                              ? 'leave-hatch bg-[#F5F3EE]/80 dark:bg-[#16181C] border-[#E6E5E0]/90 dark:border-[#262930]'
+                              : isSA
+                                ? `${accent.bg} ${accent.border}`
+                                : 'bg-white dark:bg-[#181A1E] border-[#E6E5E0] dark:border-[#2A2D34] hover:border-[#CFCdc4] dark:hover:border-[#3B3F4A]'
                         } ${
                           isSelected
                             ? 'ring-2 ring-[#1C1B18] dark:ring-[#F3F2EE] border-transparent'
@@ -334,12 +347,22 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                           isDropTarget
                             ? 'ring-2 ring-indigo-500/75 dark:ring-indigo-400/75 scale-[1.01]'
                             : ''
-                        } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+                        } ${
+                          dimmed
+                            ? 'opacity-25'
+                            : isSkipped
+                              ? 'opacity-60'
+                              : isSettledPastCompleted
+                                ? 'opacity-80 hover:opacity-100'
+                                : 'opacity-100'
+                        }`}
                       >
                         {/* Left 3px Accent Bar */}
                         <span
                           aria-hidden="true"
-                          className={`absolute left-0 top-0 bottom-0 w-[3px] ${accent.bar}`}
+                          className={`absolute left-0 top-0 bottom-0 w-[3px] ${
+                            isSkipped ? 'bg-stone-300 dark:bg-stone-600' : accent.bar
+                          }`}
                         />
 
                         {/* Top Row: Date + Indicators */}
@@ -386,9 +409,11 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                         {/* Middle: Day Type Label */}
                         <div
                           className={`text-[13px] font-medium leading-snug truncate my-1 ${
-                            isLeave
-                              ? 'text-[#8A857E] dark:text-[#7F7C75]'
-                              : 'text-[#1C1B18] dark:text-[#F3F2EE]'
+                            isSkipped
+                              ? 'line-through text-[#8A857E] dark:text-[#7F7C75]'
+                              : isLeave
+                                ? 'text-[#8A857E] dark:text-[#7F7C75]'
+                                : 'text-[#1C1B18] dark:text-[#F3F2EE]'
                           }`}
                         >
                           {dayType?.shortName ?? 'Open'}
@@ -396,7 +421,11 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
 
                         {/* Bottom: High-Signal Tag */}
                         <div className="min-h-[20px] flex items-center">
-                          {saTag ? (
+                          {isSkipped ? (
+                            <span className="text-[11px] text-[#8A877E] dark:text-[#7D7B74]">
+                              Skipped
+                            </span>
+                          ) : saTag ? (
                             <span
                               className={`inline-flex items-center max-w-full truncate px-1.5 py-0.5 rounded-md text-[11px] font-medium ${accent.badgeBg} ${accent.text}`}
                             >
@@ -449,13 +478,16 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
             const isExam = dayType?.role === 'exam';
             const isLeave = dayType?.role === 'leave';
             const isSA = Boolean(sa) || dayType?.role === 'sa';
+            const isSkipped = Boolean(day.skipped) && !isExam;
             const isToday = date === todayISO;
+            const isSettledPastCompleted =
+              date < todayISO && day.completed && !isExam && !isSkipped;
             const isSelected = selectedDate === date;
             const isDropTarget = dragOverDate === date && dragSourceDate !== date;
             const dimmed = isDimmed(day, dayType);
             const monthBadge = getMonthBadge(date, idx === 0);
             const saTag = formatSaTag(day, sa);
-            const cmsTag = formatCmsTag(day);
+            const cmsTag = formatCmsTag(day, dayType);
 
             if (isExam) {
               return (
@@ -511,11 +543,13 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                 className={`min-h-[66px] p-2 pl-2.5 rounded-lg border transition-all duration-150 relative overflow-hidden select-none flex flex-col justify-between ${
                   activeBrushId ? 'cursor-crosshair' : 'cursor-pointer'
                 } ${
-                  isLeave
-                    ? 'leave-hatch bg-[#F5F3EE]/80 dark:bg-[#16181C] border-[#E6E5E0]/90 dark:border-[#262930]'
-                    : isSA
-                      ? `${accent.bg} ${accent.border}`
-                      : 'bg-white dark:bg-[#181A1E] border-[#E6E5E0] dark:border-[#2A2D34] hover:border-[#CFCdc4] dark:hover:border-[#3B3F4A]'
+                  isSkipped
+                    ? 'bg-[#F7F6F2] dark:bg-[#15171B] border-[#E6E5E0]/85 dark:border-[#262930]'
+                    : isLeave
+                      ? 'leave-hatch bg-[#F5F3EE]/80 dark:bg-[#16181C] border-[#E6E5E0]/90 dark:border-[#262930]'
+                      : isSA
+                        ? `${accent.bg} ${accent.border}`
+                        : 'bg-white dark:bg-[#181A1E] border-[#E6E5E0] dark:border-[#2A2D34] hover:border-[#CFCdc4] dark:hover:border-[#3B3F4A]'
                 } ${
                   isSelected
                     ? 'ring-2 ring-[#1C1B18] dark:ring-[#F3F2EE] border-transparent'
@@ -524,11 +558,21 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                   isDropTarget
                     ? 'ring-2 ring-indigo-500/75 dark:ring-indigo-400/75'
                     : ''
-                } ${dimmed ? 'opacity-20' : 'opacity-100'}`}
+                } ${
+                  dimmed
+                    ? 'opacity-20'
+                    : isSkipped
+                      ? 'opacity-60'
+                      : isSettledPastCompleted
+                        ? 'opacity-80 hover:opacity-100'
+                        : 'opacity-100'
+                }`}
               >
                 <span
                   aria-hidden="true"
-                  className={`absolute left-0 top-0 bottom-0 w-[3px] ${accent.bar}`}
+                  className={`absolute left-0 top-0 bottom-0 w-[3px] ${
+                    isSkipped ? 'bg-stone-300 dark:bg-stone-600' : accent.bar
+                  }`}
                 />
 
                 <div className="flex items-center justify-between gap-1">
@@ -547,16 +591,22 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
 
                 <div
                   className={`text-[11px] font-medium leading-tight truncate ${
-                    isLeave
-                      ? 'text-[#8A857E] dark:text-[#7F7C75]'
-                      : 'text-[#1C1B18] dark:text-[#F3F2EE]'
+                    isSkipped
+                      ? 'line-through text-[#8A857E] dark:text-[#7F7C75]'
+                      : isLeave
+                        ? 'text-[#8A857E] dark:text-[#7F7C75]'
+                        : 'text-[#1C1B18] dark:text-[#F3F2EE]'
                   }`}
                 >
                   {dayType?.shortName ?? 'Open'}
                 </div>
 
                 <div className="min-h-[14px] flex items-center">
-                  {saTag ? (
+                  {isSkipped ? (
+                    <span className="text-[10px] text-[#8A877E] dark:text-[#7D7B74]">
+                      Skipped
+                    </span>
+                  ) : saTag ? (
                     <span
                       className={`text-[10px] font-medium truncate px-1 rounded ${accent.badgeBg} ${accent.text}`}
                     >
@@ -611,11 +661,14 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                 const sa = day.saId ? saMap.get(day.saId) : undefined;
                 const isExam = dayType?.role === 'exam';
                 const isLeave = dayType?.role === 'leave';
+                const isSkipped = Boolean(day.skipped) && !isExam;
                 const isToday = date === todayISO;
+                const isSettledPastCompleted =
+                  date < todayISO && day.completed && !isExam && !isSkipped;
                 const isSelected = selectedDate === date;
                 const dimmed = isDimmed(day, dayType);
                 const saTag = formatSaTag(day, sa);
-                const cmsTag = formatCmsTag(day);
+                const cmsTag = formatCmsTag(day, dayType);
                 const weekdayLabel = WEEKDAYS_SUN_FIRST[getDayOfWeek(date)] ?? '';
 
                 return (
@@ -629,14 +682,28 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                     className={`px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-all relative ${
                       activeBrushId && !isExam ? 'cursor-crosshair' : ''
                     } ${
-                      isLeave ? 'leave-hatch bg-[#FAF9F6]/60 dark:bg-[#15171B]' : ''
+                      isSkipped
+                        ? 'bg-[#F7F6F2]/80 dark:bg-[#15171B]'
+                        : isLeave
+                          ? 'leave-hatch bg-[#FAF9F6]/60 dark:bg-[#15171B]'
+                          : ''
                     } ${
                       isSelected ? 'bg-[#F5F4EF] dark:bg-[#20232B]' : ''
-                    } ${dimmed ? 'opacity-25' : 'opacity-100'}`}
+                    } ${
+                      dimmed
+                        ? 'opacity-25'
+                        : isSkipped
+                          ? 'opacity-60'
+                          : isSettledPastCompleted
+                            ? 'opacity-80 hover:opacity-100'
+                            : 'opacity-100'
+                    }`}
                   >
                     <span
                       aria-hidden="true"
-                      className={`absolute left-0 top-0 bottom-0 w-[3px] ${accent.bar}`}
+                      className={`absolute left-0 top-0 bottom-0 w-[3px] ${
+                        isSkipped ? 'bg-stone-300 dark:bg-stone-600' : accent.bar
+                      }`}
                     />
 
                     {/* Date & Completion */}
@@ -679,14 +746,28 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                         className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium border ${
                           isExam
                             ? 'bg-[#1C1B18] dark:bg-[#F3F2EE] text-[#FAF9F6] dark:text-[#111214] border-transparent'
-                            : `${accent.bg} ${accent.border} ${accent.text}`
+                            : isSkipped
+                              ? 'bg-[#F3F2EE] dark:bg-[#1E2026] border-[#E6E5E0] dark:border-[#2E3139] text-[#8A857E] dark:text-[#7F7C75] line-through'
+                              : `${accent.bg} ${accent.border} ${accent.text}`
                         }`}
                       >
-                        {!isExam && <span className={`w-1.5 h-1.5 rounded-full ${accent.dot}`} />}
+                        {!isExam && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isSkipped ? 'bg-stone-400 dark:bg-stone-500' : accent.dot
+                            }`}
+                          />
+                        )}
                         {dayType?.shortName ?? 'Open'}
                       </span>
 
-                      {saTag && (
+                      {isSkipped && (
+                        <span className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-[#EFECE6] dark:bg-[#242730] text-[#7A776E] dark:text-[#8E8C84]">
+                          Skipped
+                        </span>
+                      )}
+
+                      {!isSkipped && saTag && (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${accent.badgeBg} ${accent.text}`}
                         >
@@ -694,7 +775,7 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                         </span>
                       )}
 
-                      {!saTag && cmsTag && (
+                      {!isSkipped && !saTag && cmsTag && (
                         <span className="font-mono text-[11px] tabular-nums text-[#5C5A52] dark:text-[#A3A199]">
                           {cmsTag}
                         </span>
@@ -723,7 +804,9 @@ export const BroadcastBoard: React.FC<BroadcastBoardProps> = ({
                             className={
                               task.done
                                 ? 'line-through text-[#9A978F] dark:text-[#6E6C66]'
-                                : 'text-[#3D3B35] dark:text-[#D5D3CB]'
+                                : isSkipped
+                                  ? 'text-[#9A978F] dark:text-[#6E6C66]'
+                                  : 'text-[#3D3B35] dark:text-[#D5D3CB]'
                             }
                           >
                             {task.label}

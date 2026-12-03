@@ -5,6 +5,7 @@ import {
   Moon,
   MoreHorizontal,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Undo2,
@@ -18,6 +19,8 @@ export interface HeaderProps {
   examDate: ISODate;
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
+  onOpenRebalance: () => void;
+  unloggedPastDaysCount?: number;
   onAutoSpread: () => void;
   canUndo: boolean;
   onUndo: () => void;
@@ -40,6 +43,8 @@ export const Header: React.FC<HeaderProps> = ({
   examDate,
   activeTab,
   onTabChange,
+  onOpenRebalance,
+  unloggedPastDaysCount = 0,
   onAutoSpread,
   canUndo,
   onUndo,
@@ -190,6 +195,27 @@ export const Header: React.FC<HeaderProps> = ({
               <Undo2 className="w-4 h-4" />
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenRebalance}
+            title={
+              unloggedPastDaysCount > 0
+                ? `Catch up & redistribute remaining work (${unloggedPastDaysCount} past days)`
+                : 'Catch up & rebalance schedule'
+            }
+            aria-label="Rebalance schedule"
+            className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#181A1E] border border-[#E6E5E0] dark:border-[#2A2D34] text-[#1C1B18] dark:text-[#F3F2EE] hover:bg-[#F3F2EE] dark:hover:bg-[#22252C] transition-colors cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#5C5A52] dark:text-[#A3A199]" />
+            <span className="hidden sm:inline">Rebalance</span>
+            {unloggedPastDaysCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+              />
+            )}
+          </button>
 
           <button
             type="button"

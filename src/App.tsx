@@ -6,15 +6,17 @@ import type {
   DayPlan,
   DayType,
   ISODate,
+  RebalanceInput,
   SelfAssessment,
   ThemeMode,
 } from './types/planner';
 import { usePlannerStore } from './state/usePlannerStore';
-import { enumerateDates } from './engine/dates';
+import { enumerateDates, formatShortDate } from './engine/dates';
 import { Header } from './components/Header';
 import { SummaryStrip } from './components/SummaryStrip';
 import { BroadcastBoard } from './components/BroadcastBoard';
 import { DayInspector } from './components/DayInspector';
+import { RebalanceModal } from './components/RebalanceModal';
 import { DayTypesView } from './components/DayTypesView';
 import { ResourcesRulesView } from './components/ResourcesRulesView';
 
@@ -44,6 +46,7 @@ export function App() {
   const [selectedDate, setSelectedDate] = useState<ISODate | null>(null);
   const [activeBrushId, setActiveBrushId] = useState<string | null>(null);
   const [spotlightFilter, setSpotlightFilter] = useState<string | null>(null);
+  const [rebalanceOpen, setRebalanceOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -78,10 +81,14 @@ export function App() {
     }
   }, [theme]);
 
-  // Global keyboard shortcuts: Escape (exit paint mode or close inspector), Cmd/Ctrl+Z (undo)
+  // Global keyboard shortcuts: Escape (close modal, exit paint mode, or close inspector), Cmd/Ctrl+Z (undo)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (rebalanceOpen) {
+          setRebalanceOpen(false);
+          return;
+        }
         if (activeBrushId !== null) {
           setActiveBrushId(null);
           return;
@@ -117,7 +124,7 @@ export function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeBrushId, selectedDate, canUndo, undo, showToast]);
+  }, [rebalanceOpen, activeBrushId, selectedDate, canUndo, undo, showToast]);
 
   const allDates = useMemo(
     () => enumerateDates(state.config.startDate, state.config.examDate),
@@ -140,6 +147,16 @@ export function App() {
           : 'Schedule auto-spread',
         true
       );
+    },
+    [store, showToast]
+  );
+
+  const handleApplyRebalance = useCallback(
+    (input: RebalanceInput) => {
+      store.rebalanceFromDate(input);
+      setActiveTab('broadcast');
+      setRebalanceOpen(false);
+      showToast(`Rebalanced from ${formatShortDate(input.fromDate)}`, true);
     },
     [store, showToast]
   );
@@ -257,6 +274,12 @@ export function App() {
             setActiveBrushId(null);
           }
         }}
+        onOpenRebalance={() => {
+          setSelectedDate(null);
+          setActiveBrushId(null);
+          setRebalanceOpen(true);
+        }}
+        unloggedPastDaysCount={stats.unloggedPastDaysCount}
         onAutoSpread={() => handleAutoSpread({ ignorePins: false })}
         canUndo={canUndo}
         onUndo={handleUndoClick}
@@ -341,12 +364,20 @@ export function App() {
         onSetDayType={store.setDayType}
         onUpdateDay={handleUpdateDay}
         onTogglePin={store.toggleDayPin}
+        onToggleSkip={store.toggleDaySkipped}
         onToggleComplete={store.toggleDayComplete}
         onToggleTask={store.toggleDayTask}
         onAddTask={store.addDayTask}
         onRemoveTask={store.removeDayTask}
         onAssignSA={handleAssignSA}
         onSwapDays={store.swapDays}
+      />
+
+      <RebalanceModal
+        isOpen={rebalanceOpen}
+        state={state}
+        onClose={() => setRebalanceOpen(false)}
+        onApply={handleApplyRebalance}
       />
 
       {/* Subtle Bottom-Center Toast */}

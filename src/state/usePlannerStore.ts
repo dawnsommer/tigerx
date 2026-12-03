@@ -5,6 +5,7 @@ import {
   autoSpreadSchedule,
   computeScheduleStats,
   createInitialPlannerState,
+  rebalanceSchedule,
   renumberCMSDays,
 } from '../engine/scheduler';
 import {
@@ -20,6 +21,7 @@ import type {
   ISODate,
   PlannerConfig,
   PlannerState,
+  RebalanceInput,
   ScheduleStats,
   SelfAssessment,
 } from '../types/planner';
@@ -75,6 +77,7 @@ export interface UsePlannerStoreReturn {
   updateDay: (date: ISODate, patch: Partial<Omit<DayPlan, 'date'>>) => void;
   toggleDayPin: (date: ISODate) => void;
   toggleDayComplete: (date: ISODate) => void;
+  toggleDaySkipped: (date: ISODate) => void;
   toggleDayTask: (date: ISODate, taskId: string) => void;
   addDayTask: (date: ISODate, label: string) => void;
   removeDayTask: (date: ISODate, taskId: string) => void;
@@ -105,6 +108,7 @@ export interface UsePlannerStoreReturn {
   toggleLeaveDate: (date: ISODate) => void;
 
   runAutoSpread: (options?: { ignorePins?: boolean }) => void;
+  rebalanceFromDate: (input: RebalanceInput) => void;
   clearScheduleForManual: () => void;
   resetToDefaults: () => void;
 
@@ -174,6 +178,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
                 ? true
                 : options?.pin ?? existing?.pinned ?? false,
           completed: dayTypeId === 'leave' ? false : existing?.completed ?? false,
+          skipped: false,
           tasks: createDefaultDayTasks(targetType),
           note: existing?.note ?? '',
         };
@@ -268,9 +273,51 @@ export function usePlannerStore(): UsePlannerStoreReturn {
             [date]: {
               ...existing,
               completed: nextCompleted,
+              skipped: nextCompleted ? false : existing.skipped,
             },
           },
         };
+      });
+    },
+    [commit]
+  );
+
+  const toggleDaySkipped = useCallback(
+    (date: ISODate) => {
+      commit((prev) => {
+        const existing = prev.days[date];
+        if (
+          !existing ||
+          date === prev.config.examDate ||
+          existing.dayTypeId === 'leave' ||
+          prev.config.leaveDates.includes(date)
+        ) {
+          return prev;
+        }
+        const nextSkipped = !existing.skipped;
+        const nextDay: DayPlan = {
+          ...existing,
+          skipped: nextSkipped,
+        };
+        if (nextSkipped) {
+          nextDay.completed = false;
+          delete nextDay.cmsDone;
+          delete nextDay.cmsRange;
+          if (nextDay.saId) {
+            const sa = prev.selfAssessments.find((s) => s.id === nextDay.saId);
+            if (!sa?.completed) {
+              delete nextDay.saId;
+              delete nextDay.saPart;
+            }
+          }
+        }
+        return renumberCMSDays({
+          ...prev,
+          days: {
+            ...prev.days,
+            [date]: nextDay,
+          },
+        });
       });
     },
     [commit]
@@ -294,6 +341,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
               ...existing,
               tasks: nextTasks,
               completed: allDone ? true : existing.completed && allDone,
+              skipped: allDone ? false : existing.skipped,
             },
           },
         };
@@ -775,6 +823,13 @@ export function usePlannerStore(): UsePlannerStoreReturn {
     [commit]
   );
 
+  const rebalanceFromDate = useCallback(
+    (input: RebalanceInput) => {
+      commit((prev) => rebalanceSchedule(prev, input));
+    },
+    [commit]
+  );
+
   const clearScheduleForManual = useCallback(() => {
     commit((prev) => {
       const openDt = getDayType(prev, 'open');
@@ -824,6 +879,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
     updateDay,
     toggleDayPin,
     toggleDayComplete,
+    toggleDaySkipped,
     toggleDayTask,
     addDayTask,
     removeDayTask,
@@ -840,6 +896,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
     updateRules,
     toggleLeaveDate,
     runAutoSpread,
+    rebalanceFromDate,
     clearScheduleForManual,
     resetToDefaults,
     exportStateJson,

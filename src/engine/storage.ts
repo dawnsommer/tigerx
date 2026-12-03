@@ -71,6 +71,27 @@ export function parseImportedPlannerJSON(
     };
   }
 
+  if (
+    config.cmsCompletedOffset !== undefined &&
+    (typeof config.cmsCompletedOffset !== 'number' ||
+      !Number.isFinite(config.cmsCompletedOffset))
+  ) {
+    return {
+      ok: false,
+      error: 'Config cmsCompletedOffset must be a finite number when provided.',
+    };
+  }
+
+  if (
+    config.lastRebalanceDate !== undefined &&
+    !isValidISODate(config.lastRebalanceDate)
+  ) {
+    return {
+      ok: false,
+      error: 'Config lastRebalanceDate must be a valid YYYY-MM-DD date when provided.',
+    };
+  }
+
   if (!Array.isArray(dayTypes) || dayTypes.length === 0) {
     return {
       ok: false,
@@ -132,6 +153,23 @@ export function parseImportedPlannerJSON(
       return {
         ok: false,
         error: `Invalid day entry for date "${dateKey}".`,
+      };
+    }
+    if (dayVal.skipped !== undefined && typeof dayVal.skipped !== 'boolean') {
+      return {
+        ok: false,
+        error: `Invalid skipped flag for date "${dateKey}".`,
+      };
+    }
+    if (
+      dayVal.cmsDone !== undefined &&
+      (typeof dayVal.cmsDone !== 'number' ||
+        !Number.isFinite(dayVal.cmsDone) ||
+        dayVal.cmsDone < 0)
+    ) {
+      return {
+        ok: false,
+        error: `Invalid cmsDone value for date "${dateKey}".`,
       };
     }
   }
