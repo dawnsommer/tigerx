@@ -1,0 +1,107 @@
+export type ISODate = string; // 'YYYY-MM-DD'
+export type DayTypeRole = 'cms' | 'amboss' | 'sa' | 'leave' | 'exam' | 'custom';
+export type AccentColor =
+  | 'sage'
+  | 'teal'
+  | 'amber'
+  | 'indigo'
+  | 'lavender'
+  | 'stone'
+  | 'rose'
+  | 'ink';
+
+export interface WorkItemTemplate {
+  id: string;
+  label: string;
+}
+
+export interface DayType {
+  id: string;
+  name: string;
+  shortName: string;
+  color: AccentColor;
+  role: DayTypeRole;
+  cmsCount: number;
+  tasks: WorkItemTemplate[];
+  builtIn?: boolean;
+}
+
+export type SACategory = 'NBME' | 'UWSA' | 'F120' | 'AMBOSS SA';
+
+export interface SelfAssessment {
+  id: string;
+  name: string;
+  category: SACategory;
+  durationDays: 1 | 2;
+  completed: boolean;
+  score?: string;
+}
+
+export interface DayTaskInstance {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface DayPlan {
+  date: ISODate;
+  dayTypeId: string;
+  pinned: boolean;
+  completed: boolean;
+  cmsRange?: [number, number];
+  cmsLabel?: string;
+  saId?: string;
+  saPart?: 1 | 2;
+  tasks: DayTaskInstance[];
+  note: string;
+}
+
+export type SAPlacementMode = 'even' | 'backloaded';
+export type OverflowFillMode = 'review' | 'amboss' | 'open';
+
+export interface AutoSpreadRules {
+  cyclePattern: string[];
+  saPlacement: SAPlacementMode;
+  anchorFinalSAToPreExam: boolean;
+  overflowFill: OverflowFillMode;
+}
+
+export interface PlannerConfig {
+  examName: string;
+  startDate: ISODate;
+  examDate: ISODate;
+  cmsTargetCount: number;
+  leaveDates: ISODate[];
+  rules: AutoSpreadRules;
+}
+
+export interface PlannerState {
+  version: number;
+  config: PlannerConfig;
+  dayTypes: DayType[];
+  selfAssessments: SelfAssessment[];
+  days: Record<ISODate, DayPlan>;
+}
+
+export interface ScheduleStats {
+  totalCalendarDays: number;
+  studyDaysAvailable: number;
+  leaveDaysCount: number;
+  cmsScheduledForms: number;
+  cmsTargetForms: number;
+  cmsCompletedForms: number;
+  cmsDaysCount: number;
+  saScheduledCount: number;
+  saTotalCount: number;
+  saDaysRequired: number;
+  saDaysScheduled: number;
+  ambossDaysCount: number;
+  reviewDaysCount: number;
+  completedDaysCount: number;
+  unplacedSAs: SelfAssessment[];
+  cmsShortfall: number;
+}
+
+export type ActiveTab = 'broadcast' | 'day-types' | 'rules';
+export type BroadcastMode = 'weeks' | 'wall' | 'agenda';
+export type ThemeMode = 'light' | 'dark';
