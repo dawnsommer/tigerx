@@ -138,17 +138,17 @@ export const Header: React.FC<HeaderProps> = ({
                 <circle cx="7" cy="2.2" r="1.1" fill="currentColor" />
               </svg>
             </div>
-            <span className="font-semibold tracking-tight text-[15px] text-[#1C1B18] dark:text-[#F3F2EE]">
+            <span className="hidden md:inline font-semibold tracking-tight text-[15px] text-[#1C1B18] dark:text-[#F3F2EE]">
               TigerX
             </span>
           </div>
 
           <span
-            className="hidden sm:inline-block h-3.5 w-px bg-[#E0DFD8] dark:bg-[#2E3139]"
+            className="hidden lg:inline-block h-3.5 w-px bg-[#E0DFD8] dark:bg-[#2E3139]"
             aria-hidden="true"
           />
 
-          <div className="hidden sm:flex items-center gap-2 min-w-0">
+          <div className="hidden lg:flex items-center gap-2 min-w-0">
             <span className="text-xs text-[#6B6860] dark:text-[#9A9890] truncate">
               {shortExamName} · {formatShortDate(examDate)}
             </span>
@@ -208,7 +208,7 @@ export const Header: React.FC<HeaderProps> = ({
             className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium bg-white dark:bg-[#181A1E] border border-[#E6E5E0] dark:border-[#2A2D34] text-[#1C1B18] dark:text-[#F3F2EE] hover:bg-[#F3F2EE] dark:hover:bg-[#22252C] transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#5C5A52] dark:text-[#A3A199]" />
-            <span className="hidden sm:inline">Rebalance</span>
+            <span className="hidden md:inline">Rebalance</span>
             {unloggedPastDaysCount > 0 && (
               <span
                 aria-hidden="true"
@@ -220,10 +220,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onAutoSpread}
-            className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium bg-[#1C1B18] hover:bg-[#31302B] text-[#FAF9F6] dark:bg-[#F3F2EE] dark:hover:bg-[#E2E0D8] dark:text-[#111214] transition-colors cursor-pointer"
+            className="h-8 px-2.5 md:px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium bg-[#1C1B18] hover:bg-[#31302B] text-[#FAF9F6] dark:bg-[#F3F2EE] dark:hover:bg-[#E2E0D8] dark:text-[#111214] transition-colors cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Auto-Spread</span>
+            <span className="hidden md:inline">Auto-Spread</span>
           </button>
 
           <button

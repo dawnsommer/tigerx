@@ -17,6 +17,7 @@ import {
   previewRebalance,
   rebalanceSchedule,
   renumberCMSDays,
+  resolveLeaveBreakBridges,
 } from './scheduler';
 import { exportPlannerJSON, parseImportedPlannerJSON } from './storage';
 
@@ -722,5 +723,253 @@ describe('scheduler — Catch-Up & Rebalance engine', () => {
     expect(previewTight.cmsShortfall).toBeGreaterThan(0);
     expect(previewTight.unplacedSAsCount).toBe(statsTight.unplacedSAs.length);
     expect(previewTight.shortfallDays).toBeGreaterThan(0);
+  });
+});
+
+describe('scheduler — Pre-SA, Post-SA (2-day), and Long Leave Break rhythms', () => {
+  it('applies Pre-SA day before SA Day 1 (skipping leave days) and Post-SA day ONLY after 2-day SAs', () => {
+    const base = createInitialPlannerState();
+    const withPrePost = autoSpreadSchedule({
+      ...base,
+      config: {
+        ...base.config,
+        rules: {
+          ...base.config.rules,
+          preSaDayTypeId: 'review',
+          postSaDayTypeId: 'amboss',
+        },
+      },
+    });
+
+    const allDates = enumerateDates(withPrePost.config.startDate, withPrePost.config.examDate);
+    const saMap = new Map(withPrePost.selfAssessments.map((s) => [s.id, s]));
+    const leaveSet = new Set(withPrePost.config.leaveDates);
+
+    let checkedPre = 0;
+    let checkedPost2d = 0;
+
+    for (const date of allDates) {
+      const day = withPrePost.days[date];
+      if (!day.saId) continue;
+      const sa = saMap.get(day.saId)!;
+
+      // Check Pre-SA day before every SA Day 1 (when previous day is an open non-leave, non-SA day)
+      if ((day.saPart ?? 1) === 1) {
+        const preDate = addDays(date, -1);
+        const preDay = withPrePost.days[preDate];
+        if (preDay && !leaveSet.has(preDate) && !preDay.saId && preDate !== withPrePost.config.examDate) {
+          expect(preDay.dayTypeId).toBe('review');
+          checkedPre++;
+        }
+      }
+
+      // Check Post-SA day after 2-day SAs only
+      if (sa.durationDays === 2 && day.saPart === 2) {
+        const postDate = addDays(date, 1);
+        const postDay = withPrePost.days[postDate];
+        if (
+          postDay &&
+          !leaveSet.has(postDate) &&
+          !postDay.saId &&
+          postDate !== withPrePost.config.examDate
+        ) {
+          // Unless postDate is also the Pre-SA day of the next SA (Pre-SA wins)
+          const nextDate = addDays(postDate, 1);
+          const nextDay = withPrePost.days[nextDate];
+          const isPreOfNext = Boolean(nextDay?.saId && (nextDay.saPart ?? 1) === 1);
+          if (!isPreOfNext) {
+            expect(postDay.dayTypeId).toBe('amboss');
+            checkedPost2d++;
+          }
+        }
+      }
+    }
+
+    expect(checkedPre).toBeGreaterThanOrEqual(7);
+    expect(checkedPost2d).toBeGreaterThanOrEqual(5);
+    // Leave days still untouched
+    expect(withPrePost.days['2026-12-28'].dayTypeId).toBe('leave');
+    // Smart deduplication avoids back-to-back duplicate AMBOSS days after Post-SA AMBOSS
+    for (let i = 1; i < allDates.length; i++) {
+      const prev = withPrePost.days[allDates[i - 1]];
+      const curr = withPrePost.days[allDates[i]];
+      expect(prev.dayTypeId === 'amboss' && curr.dayTypeId === 'amboss').toBe(false);
+    }
+    const prePostStats = computeScheduleStats(withPrePost);
+    expect(prePostStats.cmsScheduledForms).toBeGreaterThanOrEqual(28);
+
+    // Also test with a dedicated custom day type as Post-SA so we verify 0 false triggers on 1-day SAs
+    const withCustomPost = autoSpreadSchedule({
+      ...base,
+      dayTypes: [
+        ...base.dayTypes,
+        {
+          id: 'post-recovery',
+          name: 'Post-NBME Recovery',
+          shortName: 'Recovery',
+          color: 'rose',
+          role: 'custom',
+          cmsCount: 0,
+          tasks: [{ id: 'rec-1', label: 'Light flashcard review' }],
+        },
+      ],
+      config: {
+        ...base.config,
+        rules: {
+          ...base.config.rules,
+          postSaDayTypeId: 'post-recovery',
+        },
+      },
+    });
+    for (const date of allDates) {
+      const day = withCustomPost.days[date];
+      if (!day.saId) continue;
+      const sa = saMap.get(day.saId)!;
+      if (sa.durationDays === 1) {
+        const nextDay = withCustomPost.days[addDays(date, 1)];
+        expect(nextDay?.dayTypeId).not.toBe('post-recovery');
+      } else if (day.saPart === 2) {
+        const nextDate = addDays(date, 1);
+        const nextDay = withCustomPost.days[nextDate];
+        if (nextDay && !leaveSet.has(nextDate) && !nextDay.saId && nextDate !== withCustomPost.config.examDate) {
+          expect(nextDay.dayTypeId).toBe('post-recovery');
+        }
+      }
+    }
+  });
+
+  it('counts CMS forms cleanly when Pre-SA or Post-SA uses a CMS day type (no over-scheduling)', () => {
+    const base = createInitialPlannerState();
+    const withCmsPre = autoSpreadSchedule({
+      ...base,
+      config: {
+        ...base.config,
+        rules: {
+          ...base.config.rules,
+          preSaDayTypeId: 'cms-sketchy',
+        },
+      },
+    });
+
+    const stats = computeScheduleStats(withCmsPre);
+    expect(stats.cmsScheduledForms).toBe(30);
+    expect(stats.cmsShortfall).toBe(0);
+    expect(stats.saScheduledCount).toBe(9);
+  });
+
+  it('weaves a bridge day inside 3+ consecutive leave days without altering 2-day leaves or edges', () => {
+    const base = createInitialPlannerState();
+    const dtMap = new Map(base.dayTypes.map((d) => [d.id, d]));
+
+    // Default leave blocks: Dec 6-7 (2d) and Dec 25-28 (4d)
+    const bridgesEvery2 = resolveLeaveBreakBridges(
+      base.config.leaveDates,
+      base.config.startDate,
+      base.config.examDate,
+      { ...base.config.rules, leaveBridgeDayTypeId: 'review', leaveBridgeEveryDays: 2 },
+      dtMap
+    );
+    expect(Array.from(bridgesEvery2)).toEqual(['2026-12-27']);
+
+    // 5-day leave block with every = 1 -> L, B, L, B, L
+    const fiveDayLeaves = [
+      '2026-12-24',
+      '2026-12-25',
+      '2026-12-26',
+      '2026-12-27',
+      '2026-12-28',
+    ];
+    const bridgesEvery1 = resolveLeaveBreakBridges(
+      fiveDayLeaves,
+      base.config.startDate,
+      base.config.examDate,
+      { ...base.config.rules, leaveBridgeDayTypeId: 'review', leaveBridgeEveryDays: 1 },
+      dtMap
+    );
+    expect(Array.from(bridgesEvery1).sort()).toEqual(['2026-12-25', '2026-12-27']);
+
+    // Full autoSpread with leaveBridgeDayTypeId = 'review' every 2d
+    const spread = autoSpreadSchedule({
+      ...base,
+      config: {
+        ...base.config,
+        rules: {
+          ...base.config.rules,
+          leaveBridgeDayTypeId: 'review',
+          leaveBridgeEveryDays: 2,
+        },
+      },
+    });
+    // Dec 6-7 untouched
+    expect(spread.days['2026-12-06'].dayTypeId).toBe('leave');
+    expect(spread.days['2026-12-07'].dayTypeId).toBe('leave');
+    // Dec 25-28 -> Leave, Leave, Review (inLeaveBreak), Leave
+    expect(spread.days['2026-12-25'].dayTypeId).toBe('leave');
+    expect(spread.days['2026-12-26'].dayTypeId).toBe('leave');
+    expect(spread.days['2026-12-27'].dayTypeId).toBe('review');
+    expect(spread.days['2026-12-27'].inLeaveBreak).toBe(true);
+    expect(spread.days['2026-12-28'].dayTypeId).toBe('leave');
+
+    const stats = computeScheduleStats(spread);
+    expect(stats.leaveDaysCount).toBe(5); // 6 leave dates minus 1 bridge study day
+    expect(stats.studyDaysAvailable).toBe(51);
+  });
+
+  it('honors Pre-SA, Post-SA, and Long Leave Break rhythms inside rebalanceSchedule and storage round-trip', () => {
+    const base = createInitialPlannerState();
+    const configured = {
+      ...base,
+      config: {
+        ...base.config,
+        rules: {
+          ...base.config.rules,
+          preSaDayTypeId: 'review',
+          postSaDayTypeId: 'amboss',
+          leaveBridgeDayTypeId: 'cms-sketchy',
+          leaveBridgeEveryDays: 2 as const,
+        },
+      },
+    };
+
+    const rebalanced = rebalanceSchedule(configured, {
+      fromDate: '2026-12-08',
+      pastDayUpdates: {
+        '2026-12-03': { status: 'done' },
+        '2026-12-04': { status: 'done' },
+        '2026-12-05': { status: 'skipped' },
+      },
+      completedSAIds: [],
+      cmsDoneTotal: 4,
+      keepPinnedFuture: true,
+    });
+
+    // Dec 27 inside Dec 25-28 becomes CMS + Sketchy (inLeaveBreak)
+    expect(rebalanced.days['2026-12-27'].dayTypeId).toBe('cms-sketchy');
+    expect(rebalanced.days['2026-12-27'].inLeaveBreak).toBe(true);
+    expect(rebalanced.days['2026-12-27'].cmsRange).toBeDefined();
+
+    // First future SA has Pre-SA 'review' before it (when open) and Post-SA 'amboss' after Day 2
+    const allDates = enumerateDates(rebalanced.config.startDate, rebalanced.config.examDate);
+    const firstSA = rebalanced.selfAssessments[0];
+    const firstSADates = allDates.filter((d) => rebalanced.days[d].saId === firstSA.id);
+    expect(firstSADates).toHaveLength(2);
+    const preFirst = addDays(firstSADates[0], -1);
+    if (preFirst >= '2026-12-08' && !rebalanced.config.leaveDates.includes(preFirst)) {
+      expect(rebalanced.days[preFirst].dayTypeId).toBe('review');
+    }
+    const postFirst = addDays(firstSADates[1], 1);
+    if (!rebalanced.config.leaveDates.includes(postFirst) && !rebalanced.days[postFirst]?.saId) {
+      expect(rebalanced.days[postFirst].dayTypeId).toBe('amboss');
+    }
+
+    // Export/import JSON round-trip with new rhythm rule fields
+    const parsed = parseImportedPlannerJSON(exportPlannerJSON(rebalanced));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.state.config.rules.preSaDayTypeId).toBe('review');
+      expect(parsed.state.config.rules.postSaDayTypeId).toBe('amboss');
+      expect(parsed.state.config.rules.leaveBridgeDayTypeId).toBe('cms-sketchy');
+      expect(parsed.state.config.rules.leaveBridgeEveryDays).toBe(2);
+    }
   });
 });

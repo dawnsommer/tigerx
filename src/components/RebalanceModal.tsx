@@ -61,9 +61,11 @@ function getPastStudyDays(
 
   for (const date of dates) {
     if (date >= examDate) continue;
-    if (leaveSet.has(date)) continue;
     const day = state.days[date];
-    if (!day) continue;
+    if (!day) {
+      if (leaveSet.has(date)) continue;
+      continue;
+    }
     const dt = dayTypeMap.get(day.dayTypeId);
     if (dt?.role === 'leave' || dt?.role === 'exam') continue;
     result.push(day);

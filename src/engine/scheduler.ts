@@ -310,7 +310,9 @@ function fillStudySlotsWithCycle(
   config: PlannerConfig,
   dayTypes: DayType[],
   dayTypeMap: Map<string, DayType>,
-  assignOpenSlot: AssignOpenSlotFn
+  assignOpenSlot: AssignOpenSlotFn,
+  nextDays?: Record<ISODate, DayPlan>,
+  reservedRhythmDates?: Set<ISODate>
 ): void {
   const validCycle = config.rules.cyclePattern.filter((id) => {
     const dt = dayTypeMap.get(id);
@@ -336,14 +338,39 @@ function fillStudySlotsWithCycle(
       ? 'open'
       : effectiveCycle[0];
 
+  const hasNonAmbossInCycle = effectiveCycle.some(
+    (id) => dayTypeMap.get(id)?.role !== 'amboss'
+  );
+
   let cmsRemaining = Math.max(0, cmsRemainingInitial);
   let cycleIdx = 0;
   let trailingAmbossAllowed = cmsRemaining > 0;
 
   for (const date of studySlots) {
     if (cmsRemaining > 0) {
-      const typeId = effectiveCycle[cycleIdx % effectiveCycle.length];
-      const dt = dayTypeMap.get(typeId);
+      let typeId = effectiveCycle[cycleIdx % effectiveCycle.length];
+      let dt = dayTypeMap.get(typeId);
+
+      // Avoid back-to-back duplicate AMBOSS days when an adjacent Post-SA / Leave-Bridge
+      // special rhythm day already placed the exact same AMBOSS day immediately prior.
+      if (
+        hasNonAmbossInCycle &&
+        dt?.role === 'amboss' &&
+        nextDays &&
+        reservedRhythmDates &&
+        reservedRhythmDates.size > 0
+      ) {
+        const prevDate = addDays(date, -1);
+        if (
+          reservedRhythmDates.has(prevDate) &&
+          nextDays[prevDate]?.dayTypeId === typeId
+        ) {
+          cycleIdx++;
+          typeId = effectiveCycle[cycleIdx % effectiveCycle.length];
+          dt = dayTypeMap.get(typeId);
+        }
+      }
+
       assignOpenSlot(date, typeId);
       if (dt && dt.cmsCount > 0) {
         cmsRemaining = Math.max(0, cmsRemaining - dt.cmsCount);
@@ -353,7 +380,22 @@ function fillStudySlotsWithCycle(
       const nextCycleTypeId = effectiveCycle[cycleIdx % effectiveCycle.length];
       const nextDt = dayTypeMap.get(nextCycleTypeId);
       trailingAmbossAllowed = false;
-      if (nextDt && nextDt.role === 'amboss') {
+      const prevDate = addDays(date, -1);
+      const prevWasSameReservedAmboss = Boolean(
+        nextDt?.role === 'amboss' &&
+          nextDays &&
+          reservedRhythmDates?.has(prevDate) &&
+          nextDays[prevDate]?.dayTypeId === nextCycleTypeId
+      );
+      const isCalmPreExamDay =
+        config.rules.anchorFinalSAToPreExam &&
+        date === addDays(config.examDate, -1);
+      if (
+        nextDt &&
+        nextDt.role === 'amboss' &&
+        !prevWasSameReservedAmboss &&
+        !isCalmPreExamDay
+      ) {
         assignOpenSlot(date, nextCycleTypeId);
         cycleIdx++;
       } else {
@@ -363,6 +405,154 @@ function fillStudySlotsWithCycle(
       assignOpenSlot(date, overflowTypeId);
     }
   }
+}
+
+/**
+ * Identifies dates inside consecutive multi-day leave stretches where a bridge
+ * DayType should be woven in between leaves (never replacing the first or last
+ * day of a consecutive leave block).
+ */
+export function resolveLeaveBreakBridges(
+  leaveDates: ISODate[],
+  startDate: ISODate,
+  examDate: ISODate,
+  rules: PlannerConfig['rules'],
+  dayTypeMap: Map<string, DayType>
+): Set<ISODate> {
+  const result = new Set<ISODate>();
+  const bridgeId = rules.leaveBridgeDayTypeId;
+  if (!bridgeId) return result;
+
+  const bridgeType = dayTypeMap.get(bridgeId);
+  if (
+    !bridgeType ||
+    bridgeType.role === 'leave' ||
+    bridgeType.role === 'exam' ||
+    bridgeType.role === 'sa'
+  ) {
+    return result;
+  }
+
+  const every = Math.max(1, Math.min(3, rules.leaveBridgeEveryDays ?? 2));
+  const sortedLeaves = Array.from(
+    new Set(
+      leaveDates.filter((d) => d >= startDate && d < examDate)
+    )
+  ).sort();
+
+  if (sortedLeaves.length < 3) return result;
+
+  // Group into consecutive calendar runs
+  const runs: ISODate[][] = [];
+  let currentRun: ISODate[] = [sortedLeaves[0]];
+  for (let i = 1; i < sortedLeaves.length; i++) {
+    if (diffDays(sortedLeaves[i - 1], sortedLeaves[i]) === 1) {
+      currentRun.push(sortedLeaves[i]);
+    } else {
+      runs.push(currentRun);
+      currentRun = [sortedLeaves[i]];
+    }
+  }
+  runs.push(currentRun);
+
+  for (const run of runs) {
+    if (run.length < 3) continue;
+    let leavesSinceBridge = 1; // index 0 always remains Leave
+    for (let i = 1; i <= run.length - 2; i++) {
+      if (leavesSinceBridge >= every) {
+        result.add(run[i]);
+        leavesSinceBridge = 0;
+      } else {
+        leavesSinceBridge++;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Reserves open study slots immediately before each SA Day 1 (`preSaDayTypeId`)
+ * and immediately after each 2-day SA's Day 2 (`postSaDayTypeId`).
+ * Returns the number of CMS forms already covered by those reserved slots.
+ */
+function applySAAdjacentRhythms(
+  openSlots: ISODate[],
+  usedSlotIndices: Set<number>,
+  nextDays: Record<ISODate, DayPlan>,
+  selfAssessments: SelfAssessment[],
+  config: PlannerConfig,
+  dayTypeMap: Map<string, DayType>,
+  assignSlot: AssignOpenSlotFn,
+  reservedRhythmDates?: Set<ISODate>
+): number {
+  const preType = config.rules.preSaDayTypeId
+    ? dayTypeMap.get(config.rules.preSaDayTypeId)
+    : undefined;
+  const postType = config.rules.postSaDayTypeId
+    ? dayTypeMap.get(config.rules.postSaDayTypeId)
+    : undefined;
+
+  const validPre =
+    preType &&
+    preType.role !== 'leave' &&
+    preType.role !== 'exam' &&
+    preType.role !== 'sa'
+      ? preType
+      : undefined;
+  const validPost =
+    postType &&
+    postType.role !== 'leave' &&
+    postType.role !== 'exam' &&
+    postType.role !== 'sa'
+      ? postType
+      : undefined;
+
+  if (!validPre && !validPost) return 0;
+
+  const openSlotIndexByDate = new Map<ISODate, number>();
+  openSlots.forEach((d, idx) => openSlotIndexByDate.set(d, idx));
+
+  const saMap = new Map(selfAssessments.map((sa) => [sa.id, sa]));
+  let reservedCmsForms = 0;
+
+  const placedDays = Object.values(nextDays).sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+
+  // 1. Pre-SA day: immediately before each SA's Day 1
+  if (validPre) {
+    for (const day of placedDays) {
+      if (day.skipped || !day.saId || (day.saPart ?? 1) !== 1) continue;
+      const preDate = addDays(day.date, -1);
+      const slotIdx = openSlotIndexByDate.get(preDate);
+      if (slotIdx !== undefined && !usedSlotIndices.has(slotIdx)) {
+        usedSlotIndices.add(slotIdx);
+        assignSlot(preDate, validPre.id);
+        reservedRhythmDates?.add(preDate);
+        if (validPre.cmsCount > 0) reservedCmsForms += validPre.cmsCount;
+      }
+    }
+  }
+
+  // 2. Post-SA day (2-day SAs only): immediately after Day 2
+  if (validPost) {
+    for (const day of placedDays) {
+      if (day.skipped || !day.saId || day.saPart !== 2) continue;
+      const sa = saMap.get(day.saId);
+      if (!sa || sa.durationDays !== 2) continue;
+      const postDate = addDays(day.date, 1);
+      const slotIdx = openSlotIndexByDate.get(postDate);
+      if (slotIdx !== undefined && !usedSlotIndices.has(slotIdx)) {
+        usedSlotIndices.add(slotIdx);
+        assignSlot(postDate, validPost.id);
+        reservedRhythmDates?.add(postDate);
+        if (validPost.cmsCount > 0) reservedCmsForms += validPost.cmsCount;
+      }
+    }
+  }
+
+  return reservedCmsForms;
 }
 
 function getPrimaryCmsPerDay(state: PlannerState, dayTypeMap: Map<string, DayType>): number {
@@ -400,12 +590,22 @@ export function autoSpreadSchedule(
   const leaveSet = new Set<ISODate>(
     config.leaveDates.filter((d) => d !== examDate)
   );
+  const leaveBridgeDates = resolveLeaveBreakBridges(
+    config.leaveDates,
+    config.startDate,
+    examDate,
+    config.rules,
+    dayTypeMap
+  );
+  const leaveBridgeType = config.rules.leaveBridgeDayTypeId
+    ? dayTypeMap.get(config.rules.leaveBridgeDayTypeId)
+    : undefined;
 
   const nextDays: Record<ISODate, DayPlan> = {};
   const pinnedSAIds = new Set<string>();
   let pinnedCmsForms = 0;
 
-  // Step 1: Place Exam, Leave, and preserved Pinned/Logged days; collect open slots.
+  // Step 1: Place Exam, Leave (including optional multi-day leave bridges), and preserved Pinned/Logged days.
   const openSlots: ISODate[] = [];
 
   for (const date of allDates) {
@@ -428,6 +628,46 @@ export function autoSpreadSchedule(
     }
 
     if (leaveSet.has(date)) {
+      if (
+        !ignorePins &&
+        existing &&
+        existing.inLeaveBreak &&
+        (existing.pinned ||
+          existing.completed ||
+          existing.skipped ||
+          existing.cmsDone !== undefined)
+      ) {
+        nextDays[date] = { ...existing };
+        if (!existing.skipped) {
+          const dt = dayTypeMap.get(existing.dayTypeId);
+          if (dt && dt.cmsCount > 0) {
+            pinnedCmsForms +=
+              existing.cmsDone !== undefined
+                ? existing.cmsDone
+                : existing.cmsRange
+                  ? existing.cmsRange[1] - existing.cmsRange[0] + 1
+                  : dt.cmsCount;
+          }
+        }
+        continue;
+      }
+
+      if (leaveBridgeDates.has(date) && leaveBridgeType) {
+        nextDays[date] = {
+          date,
+          dayTypeId: leaveBridgeType.id,
+          pinned: false,
+          completed: false,
+          inLeaveBreak: true,
+          tasks: makeFreshTasks(leaveBridgeType),
+          note: existing?.note ?? '',
+        };
+        if (leaveBridgeType.cmsCount > 0) {
+          pinnedCmsForms += leaveBridgeType.cmsCount;
+        }
+        continue;
+      }
+
       const leaveType = dayTypeMap.get('leave');
       nextDays[date] = {
         date,
@@ -503,10 +743,26 @@ export function autoSpreadSchedule(
     assignOpenSlot
   );
 
+  // Step 2b: Apply optional Pre-SA and Post-SA (2-day SA) adjacent day rhythms.
+  const reservedRhythmDates = new Set<ISODate>(leaveBridgeDates);
+  const adjacentCmsForms = applySAAdjacentRhythms(
+    openSlots,
+    usedSlotIndices,
+    nextDays,
+    selfAssessments,
+    config,
+    dayTypeMap,
+    assignOpenSlot,
+    reservedRhythmDates
+  );
+
   // Step 3: Fill remaining open slots with the study rhythm cycle, then overflow fill.
   const studySlots = openSlots.filter((_, idx) => !usedSlotIndices.has(idx));
   const cmsOffset = ignorePins ? 0 : (config.cmsCompletedOffset ?? 0);
-  const cmsRemaining = Math.max(0, config.cmsTargetCount - pinnedCmsForms - cmsOffset);
+  const cmsRemaining = Math.max(
+    0,
+    config.cmsTargetCount - pinnedCmsForms - adjacentCmsForms - cmsOffset
+  );
 
   fillStudySlotsWithCycle(
     studySlots,
@@ -514,7 +770,9 @@ export function autoSpreadSchedule(
     config,
     dayTypes,
     dayTypeMap,
-    assignOpenSlot
+    assignOpenSlot,
+    nextDays,
+    reservedRhythmDates
   );
 
   let nextConfig = config;
@@ -575,6 +833,16 @@ export function rebalanceSchedule(
   const leaveSet = new Set<ISODate>(
     config.leaveDates.filter((d) => d !== examDate)
   );
+  const leaveBridgeDates = resolveLeaveBreakBridges(
+    config.leaveDates,
+    config.startDate,
+    examDate,
+    config.rules,
+    dayTypeMap
+  );
+  const leaveBridgeType = config.rules.leaveBridgeDayTypeId
+    ? dayTypeMap.get(config.rules.leaveBridgeDayTypeId)
+    : undefined;
 
   const nextDays: Record<ISODate, DayPlan> = {};
   let pastCmsAccounted = 0;
@@ -604,19 +872,61 @@ export function rebalanceSchedule(
     }
 
     if (leaveSet.has(date)) {
-      const leaveType = dayTypeMap.get('leave');
-      nextDays[date] = {
-        date,
-        dayTypeId: 'leave',
-        pinned: false,
-        completed: false,
-        tasks:
-          existing && existing.dayTypeId === 'leave'
-            ? existing.tasks
-            : makeFreshTasks(leaveType),
-        note: existing?.note ?? '',
-      };
-      continue;
+      const isPastLeaveBridge =
+        date < fromDate &&
+        existing &&
+        existing.inLeaveBreak &&
+        existing.dayTypeId !== 'leave';
+
+      if (!isPastLeaveBridge) {
+        if (date >= fromDate) {
+          if (input.keepPinnedFuture && existing && existing.pinned) {
+            nextDays[date] = { ...existing };
+            if (!existing.skipped) {
+              const dt = dayTypeMap.get(existing.dayTypeId);
+              if (dt && dt.cmsCount > 0) {
+                pinnedFutureCmsForms +=
+                  existing.cmsDone !== undefined
+                    ? existing.cmsDone
+                    : existing.cmsRange
+                      ? existing.cmsRange[1] - existing.cmsRange[0] + 1
+                      : dt.cmsCount;
+              }
+            }
+            continue;
+          }
+
+          if (leaveBridgeDates.has(date) && leaveBridgeType) {
+            nextDays[date] = {
+              date,
+              dayTypeId: leaveBridgeType.id,
+              pinned: false,
+              completed: false,
+              inLeaveBreak: true,
+              tasks: makeFreshTasks(leaveBridgeType),
+              note: existing?.note ?? '',
+            };
+            if (leaveBridgeType.cmsCount > 0) {
+              pinnedFutureCmsForms += leaveBridgeType.cmsCount;
+            }
+            continue;
+          }
+        }
+
+        const leaveType = dayTypeMap.get('leave');
+        nextDays[date] = {
+          date,
+          dayTypeId: 'leave',
+          pinned: false,
+          completed: false,
+          tasks:
+            existing && existing.dayTypeId === 'leave'
+              ? existing.tasks
+              : makeFreshTasks(leaveType),
+          note: existing?.note ?? '',
+        };
+        continue;
+      }
     }
 
     // Past days (< fromDate): NEVER overwritten with future work!
@@ -807,13 +1117,26 @@ export function rebalanceSchedule(
     assignFutureSlot
   );
 
+  // Step 2b: Apply optional Pre-SA and Post-SA (2-day SA) adjacent day rhythms.
+  const reservedRhythmDates = new Set<ISODate>(leaveBridgeDates);
+  const adjacentCmsForms = applySAAdjacentRhythms(
+    slotsAfterCarryOver,
+    saUsedIndices,
+    nextDays,
+    nextSelfAssessments,
+    nextConfig,
+    dayTypeMap,
+    assignFutureSlot,
+    reservedRhythmDates
+  );
+
   // Step 3: Fill remaining open future slots with study cycle + overflow
   const futureStudySlots = slotsAfterCarryOver.filter(
     (_, idx) => !saUsedIndices.has(idx)
   );
   const cmsRemaining = Math.max(
     0,
-    targetCms - input.cmsDoneTotal - pinnedFutureCmsForms
+    targetCms - input.cmsDoneTotal - pinnedFutureCmsForms - adjacentCmsForms
   );
 
   fillStudySlotsWithCycle(
@@ -822,7 +1145,9 @@ export function rebalanceSchedule(
     nextConfig,
     dayTypes,
     dayTypeMap,
-    assignFutureSlot
+    assignFutureSlot,
+    nextDays,
+    reservedRhythmDates
   );
 
   return renumberCMSDays({
@@ -874,7 +1199,7 @@ export function previewRebalance(
     if (date < fromDate || date === examDate) continue;
     const day = next.days[date];
     const dt = day ? dayTypeMap.get(day.dayTypeId) : undefined;
-    const isLeave = dt?.role === 'leave' || leaveSet.has(date);
+    const isLeave = dt ? dt.role === 'leave' : leaveSet.has(date);
     if (isLeave || day?.skipped) continue;
 
     remainingStudyDays++;
@@ -958,7 +1283,7 @@ export function computeScheduleStats(state: PlannerState): ScheduleStats {
     const dt = day ? dayTypeMap.get(day.dayTypeId) : undefined;
     const isExam = date === config.examDate || dt?.role === 'exam';
     const isLeave =
-      !isExam && (dt?.role === 'leave' || config.leaveDates.includes(date));
+      !isExam && (dt ? dt.role === 'leave' : config.leaveDates.includes(date));
 
     if (isLeave) {
       leaveDaysCount++;

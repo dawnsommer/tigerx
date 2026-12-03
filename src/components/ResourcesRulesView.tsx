@@ -24,6 +24,11 @@ import type {
 } from '../types/planner';
 import { ACCENT_STYLES } from '../data/defaults';
 import { enumerateDates, formatShortDate } from '../engine/dates';
+import {
+  autoSpreadSchedule,
+  computeScheduleStats,
+  resolveLeaveBreakBridges,
+} from '../engine/scheduler';
 
 export interface ResourcesRulesViewProps {
   state: PlannerState;
@@ -105,34 +110,23 @@ export const ResourcesRulesView: React.FC<ResourcesRulesViewProps> = ({
 
   const cmsDaysAtTwoPerDay = Math.ceil(config.cmsTargetCount / 2);
 
-  const estimatedDaysNeeded = useMemo(() => {
-    const valid = rules.cyclePattern.filter((id) => dayTypeMap.has(id));
-    const effective = valid.length > 0 ? valid : ['cms-book', 'cms-book', 'amboss'];
-    const cmsPerCycle = effective.reduce(
-      (sum, id) => sum + (dayTypeMap.get(id)?.cmsCount ?? 0),
-      0
+  const leaveBridgePreviewDates = useMemo(() => {
+    const bridges = resolveLeaveBreakBridges(
+      config.leaveDates,
+      config.startDate,
+      config.examDate,
+      rules,
+      dayTypeMap
     );
-    let cycleDays = 0;
-    if (config.cmsTargetCount > 0 && cmsPerCycle > 0) {
-      let rem = config.cmsTargetCount;
-      let idx = 0;
-      while (rem > 0 && cycleDays < 400) {
-        const dt = dayTypeMap.get(effective[idx % effective.length]);
-        cycleDays++;
-        if (dt && dt.cmsCount > 0) {
-          rem = Math.max(0, rem - dt.cmsCount);
-        }
-        idx++;
-      }
-      const nextDt = dayTypeMap.get(effective[idx % effective.length]);
-      if (nextDt?.role === 'amboss') {
-        cycleDays++;
-      }
-    }
-    return cycleDays + saSummary.saDaysRequired;
-  }, [rules.cyclePattern, dayTypeMap, config.cmsTargetCount, saSummary.saDaysRequired]);
+    return Array.from(bridges).sort();
+  }, [config.leaveDates, config.startDate, config.examDate, rules, dayTypeMap]);
 
-  const capacityDelta = stats.studyDaysAvailable - estimatedDaysNeeded;
+  const projectedStats = useMemo(() => {
+    return computeScheduleStats(autoSpreadSchedule(state, { ignorePins: false }));
+  }, [state]);
+
+  const projectedTight =
+    projectedStats.cmsShortfall > 0 || projectedStats.unplacedSAs.length > 0;
 
   const handleAddSingleLeave = () => {
     if (!singleLeaveDate) return;
@@ -596,6 +590,199 @@ export const ResourcesRulesView: React.FC<ResourcesRulesViewProps> = ({
           </div>
         </div>
 
+        {/* Special Rhythms: Around NBMEs/SAs & Long Leave Breaks */}
+        <div className="rounded-xl bg-[#FAF9F6] dark:bg-[#111214] border border-[#E6E5E0] dark:border-[#2A2D34] divide-y divide-[#E6E5E0]/75 dark:divide-[#2A2D34]/75">
+          {/* Row 1: Pre-SA & Post-SA (2d) */}
+          <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Pre-SA Day */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="rule-pre-sa"
+                  className="text-xs font-medium text-[#1C1B18] dark:text-[#F3F2EE]"
+                >
+                  Pre-NBME / SA Day
+                </label>
+                <span className="text-[11px] text-[#8A877E] dark:text-[#787A82]">
+                  Day before each SA
+                </span>
+              </div>
+              <div className="relative flex items-center">
+                {rules.preSaDayTypeId && dayTypeMap.get(rules.preSaDayTypeId) && (
+                  <span
+                    className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${
+                      ACCENT_STYLES[dayTypeMap.get(rules.preSaDayTypeId)!.color].dot
+                    }`}
+                  />
+                )}
+                <select
+                  id="rule-pre-sa"
+                  value={rules.preSaDayTypeId ?? ''}
+                  onChange={(e) =>
+                    onUpdateRules({
+                      preSaDayTypeId: e.target.value || null,
+                    })
+                  }
+                  className={`w-full py-1.5 pr-3 text-xs font-medium rounded-lg bg-white dark:bg-[#181A1E] border border-[#E6E5E0] dark:border-[#2A2D34] text-[#1C1B18] dark:text-[#F3F2EE] focus:outline-none focus:ring-2 focus:ring-[#1C1B18]/15 dark:focus:ring-[#F3F2EE]/20 cursor-pointer ${
+                    rules.preSaDayTypeId ? 'pl-6' : 'pl-2.5'
+                  }`}
+                >
+                  <option value="">Normal cycle</option>
+                  {cycleDayTypes.map((dt) => (
+                    <option key={dt.id} value={dt.id}>
+                      {dt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Post-SA Day (2-day SAs only) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="rule-post-sa"
+                  className="text-xs font-medium text-[#1C1B18] dark:text-[#F3F2EE]"
+                >
+                  Post-NBME / SA Day
+                </label>
+                <span className="text-[11px] text-[#8A877E] dark:text-[#787A82]">
+                  After 2-day SAs only
+                </span>
+              </div>
+              <div className="relative flex items-center">
+                {rules.postSaDayTypeId && dayTypeMap.get(rules.postSaDayTypeId) && (
+                  <span
+                    className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${
+                      ACCENT_STYLES[dayTypeMap.get(rules.postSaDayTypeId)!.color].dot
+                    }`}
+                  />
+                )}
+                <select
+                  id="rule-post-sa"
+                  value={rules.postSaDayTypeId ?? ''}
+                  onChange={(e) =>
+                    onUpdateRules({
+                      postSaDayTypeId: e.target.value || null,
+                    })
+                  }
+                  className={`w-full py-1.5 pr-3 text-xs font-medium rounded-lg bg-white dark:bg-[#181A1E] border border-[#E6E5E0] dark:border-[#2A2D34] text-[#1C1B18] dark:text-[#F3F2EE] focus:outline-none focus:ring-2 focus:ring-[#1C1B18]/15 dark:focus:ring-[#F3F2EE]/20 cursor-pointer ${
+                    rules.postSaDayTypeId ? 'pl-6' : 'pl-2.5'
+                  }`}
+                >
+                  <option value="">Normal cycle</option>
+                  {cycleDayTypes.map((dt) => (
+                    <option key={dt.id} value={dt.id}>
+                      {dt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Multi-Day Leave Pattern */}
+          <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <label
+                htmlFor="rule-leave-bridge"
+                className="block text-xs font-medium text-[#1C1B18] dark:text-[#F3F2EE]"
+              >
+                In-Between Long Leaves
+              </label>
+              <p className="text-[11px] text-[#6B6962] dark:text-[#9A9CA3] mt-0.5 tabular-nums">
+                {rules.leaveBridgeDayTypeId && dayTypeMap.get(rules.leaveBridgeDayTypeId) ? (
+                  leaveBridgePreviewDates.length > 0 ? (
+                    <>
+                      Weaves{' '}
+                      <span className="font-medium text-[#1C1B18] dark:text-[#F3F2EE]">
+                        {dayTypeMap.get(rules.leaveBridgeDayTypeId)!.shortName}
+                      </span>{' '}
+                      into long leave stretches:{' '}
+                      {leaveBridgePreviewDates.slice(0, 4).map(formatShortDate).join(', ')}
+                      {leaveBridgePreviewDates.length > 4
+                        ? ` +${leaveBridgePreviewDates.length - 4} more`
+                        : ''}
+                    </>
+                  ) : (
+                    'Active when a leave stretch is long enough to place a day in between.'
+                  )
+                ) : (
+                  'Optionally weave a study/review day inside 3+ consecutive leave days.'
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="relative flex items-center">
+                {rules.leaveBridgeDayTypeId &&
+                  dayTypeMap.get(rules.leaveBridgeDayTypeId) && (
+                    <span
+                      className={`w-2 h-2 rounded-full absolute left-2.5 pointer-events-none ${
+                        ACCENT_STYLES[
+                          dayTypeMap.get(rules.leaveBridgeDayTypeId)!.color
+                        ].dot
+                      }`}
+                    />
+                  )}
+                <select
+                  id="rule-leave-bridge"
+                  value={rules.leaveBridgeDayTypeId ?? ''}
+                  onChange={(e) =>
+                    onUpdateRules({
+                      leaveBridgeDayTypeId: e.target.value || null,
+                      ...(e.target.value && !rules.leaveBridgeEveryDays
+                        ? { leaveBridgeEveryDays: 2 }
+                        : {}),
+                    })
+                  }
+                  className={`py-1.5 pr-3 text-xs font-medium rounded-lg bg-white dark:bg-[#181A1E] border border-[#E6E5E0] dark:border-[#2A2D34] text-[#1C1B18] dark:text-[#F3F2EE] focus:outline-none focus:ring-2 focus:ring-[#1C1B18]/15 dark:focus:ring-[#F3F2EE]/20 cursor-pointer ${
+                    rules.leaveBridgeDayTypeId ? 'pl-6' : 'pl-2.5'
+                  }`}
+                >
+                  <option value="">Keep all leave</option>
+                  {cycleDayTypes.map((dt) => (
+                    <option key={dt.id} value={dt.id}>
+                      {dt.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {rules.leaveBridgeDayTypeId && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="text-[11px] text-[#8A877E] dark:text-[#787A82]">
+                    after
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Leave days before bridge day"
+                    className="inline-flex rounded-lg bg-white dark:bg-[#181A1E] p-0.5 border border-[#E6E5E0] dark:border-[#2A2D34] tabular-nums"
+                  >
+                    {([1, 2, 3] as const).map((n) => {
+                      const active = (rules.leaveBridgeEveryDays ?? 2) === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => onUpdateRules({ leaveBridgeEveryDays: n })}
+                          className={`px-2 py-0.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#1C1B18] text-[#FAF9F6] dark:bg-[#F3F2EE] dark:text-[#111214]'
+                              : 'text-[#6B6962] dark:text-[#9A9CA3] hover:text-[#1C1B18] dark:hover:text-[#F3F2EE]'
+                          }`}
+                        >
+                          {n}d
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
         {/* Rule Options Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {/* SA Spacing */}
@@ -884,19 +1071,38 @@ export const ResourcesRulesView: React.FC<ResourcesRulesViewProps> = ({
         <div className="bg-white/90 dark:bg-[#181A1E]/90 backdrop-blur-md border border-[#E6E5E0] dark:border-[#2A2D34] rounded-2xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-[#6B6962] dark:text-[#9A9CA3] tabular-nums">
             <Sparkles className="w-4 h-4 text-[#4A4842] dark:text-[#C4C6CC] shrink-0" />
-            <span>
-              <strong className="font-medium text-[#1C1B18] dark:text-[#F3F2EE]">
-                {estimatedDaysNeeded}/{stats.studyDaysAvailable}
-              </strong>{' '}
-              study days needed
-              {capacityDelta >= 0 ? (
-                <span> · {capacityDelta}d buffer</span>
-              ) : (
-                <span className="text-amber-700 dark:text-amber-300 font-medium">
-                  {' '}· over by {Math.abs(capacityDelta)}d
-                </span>
-              )}
-            </span>
+            {projectedTight ? (
+              <span className="text-amber-700 dark:text-amber-300 font-medium">
+                Tight:{' '}
+                {[
+                  projectedStats.cmsShortfall > 0
+                    ? `${projectedStats.cmsShortfall} CMS`
+                    : null,
+                  projectedStats.unplacedSAs.length > 0
+                    ? `${projectedStats.unplacedSAs.length} ${
+                        projectedStats.unplacedSAs.length === 1 ? 'SA' : 'SAs'
+                      }`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' & ')}{' '}
+                short across {projectedStats.studyDaysAvailable} study days
+              </span>
+            ) : (
+              <span>
+                <strong className="font-medium text-[#1C1B18] dark:text-[#F3F2EE]">
+                  {projectedStats.cmsScheduledForms}/{projectedStats.cmsTargetForms} CMS
+                </strong>{' '}
+                ·{' '}
+                <strong className="font-medium text-[#1C1B18] dark:text-[#F3F2EE]">
+                  {projectedStats.saScheduledCount}/{projectedStats.saTotalCount} SAs
+                </strong>{' '}
+                fit in {projectedStats.studyDaysAvailable}d
+                {projectedStats.reviewDaysCount > 0 && (
+                  <span> · {projectedStats.reviewDaysCount}d buffer/review</span>
+                )}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

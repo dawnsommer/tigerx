@@ -50,6 +50,7 @@ export interface DayPlan {
   completed: boolean;
   skipped?: boolean;
   cmsDone?: number;
+  inLeaveBreak?: boolean;
   cmsRange?: [number, number];
   cmsLabel?: string;
   saId?: string;
@@ -66,6 +67,10 @@ export interface AutoSpreadRules {
   saPlacement: SAPlacementMode;
   anchorFinalSAToPreExam: boolean;
   overflowFill: OverflowFillMode;
+  preSaDayTypeId?: string | null;
+  postSaDayTypeId?: string | null;
+  leaveBridgeDayTypeId?: string | null;
+  leaveBridgeEveryDays?: 1 | 2 | 3;
 }
 
 export interface PlannerConfig {

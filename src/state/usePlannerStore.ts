@@ -58,7 +58,7 @@ function syncLeaveDatesFromDays(
   examDate: ISODate
 ): ISODate[] {
   return Object.values(days)
-    .filter((d) => d.dayTypeId === 'leave' && d.date !== examDate)
+    .filter((d) => (d.dayTypeId === 'leave' || d.inLeaveBreak === true) && d.date !== examDate)
     .map((d) => d.date)
     .sort();
 }
@@ -289,8 +289,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
         if (
           !existing ||
           date === prev.config.examDate ||
-          existing.dayTypeId === 'leave' ||
-          prev.config.leaveDates.includes(date)
+          existing.dayTypeId === 'leave'
         ) {
           return prev;
         }
@@ -584,6 +583,7 @@ export function usePlannerStore(): UsePlannerStoreReturn {
         if (!exists) return prev;
 
         const openDt = getDayType(prev, 'open');
+        const leaveDt = getDayType(prev, 'leave');
         const nextDayTypes = prev.dayTypes.filter((dt) => dt.id !== id);
         const nextCycle = prev.config.rules.cyclePattern.filter(
           (cid) => cid !== id
@@ -592,22 +592,40 @@ export function usePlannerStore(): UsePlannerStoreReturn {
         const nextDays: Record<ISODate, DayPlan> = { ...prev.days };
         for (const [date, day] of Object.entries(nextDays)) {
           if (day.dayTypeId === id) {
-            nextDays[date] = {
-              ...day,
-              dayTypeId: 'open',
-              tasks: openDt ? createDefaultDayTasks(openDt) : [],
-            };
+            if (day.inLeaveBreak) {
+              nextDays[date] = createDayPlan(date, leaveDt, 'leave', day.note);
+            } else {
+              nextDays[date] = {
+                ...day,
+                dayTypeId: 'open',
+                tasks: openDt ? createDefaultDayTasks(openDt) : [],
+              };
+            }
           }
         }
+
+        const nextRules: AutoSpreadRules = {
+          ...prev.config.rules,
+          cyclePattern: nextCycle,
+          preSaDayTypeId:
+            prev.config.rules.preSaDayTypeId === id
+              ? null
+              : prev.config.rules.preSaDayTypeId,
+          postSaDayTypeId:
+            prev.config.rules.postSaDayTypeId === id
+              ? null
+              : prev.config.rules.postSaDayTypeId,
+          leaveBridgeDayTypeId:
+            prev.config.rules.leaveBridgeDayTypeId === id
+              ? null
+              : prev.config.rules.leaveBridgeDayTypeId,
+        };
 
         return renumberCMSDays({
           ...prev,
           config: {
             ...prev.config,
-            rules: {
-              ...prev.config.rules,
-              cyclePattern: nextCycle,
-            },
+            rules: nextRules,
           },
           dayTypes: nextDayTypes,
           days: nextDays,
@@ -731,13 +749,14 @@ export function usePlannerStore(): UsePlannerStoreReturn {
                   : createDayPlan(d, examDt, 'exam', existing?.note ?? '');
             } else if (nextLeaveSet.has(d)) {
               rebuilt[d] =
-                existing && existing.dayTypeId === 'leave'
+                existing && (existing.dayTypeId === 'leave' || existing.inLeaveBreak)
                   ? existing
                   : createDayPlan(d, leaveDt, 'leave', existing?.note ?? '');
             } else if (
               existing &&
               existing.dayTypeId !== 'exam' &&
-              existing.dayTypeId !== 'leave'
+              existing.dayTypeId !== 'leave' &&
+              !existing.inLeaveBreak
             ) {
               rebuilt[d] = existing;
             } else {

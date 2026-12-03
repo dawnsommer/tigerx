@@ -71,6 +71,32 @@ export function parseImportedPlannerJSON(
     };
   }
 
+  const optionalRuleIds = [
+    'preSaDayTypeId',
+    'postSaDayTypeId',
+    'leaveBridgeDayTypeId',
+  ] as const;
+  for (const key of optionalRuleIds) {
+    const val = config.rules[key];
+    if (val !== undefined && val !== null && typeof val !== 'string') {
+      return {
+        ok: false,
+        error: `Config rules.${key} must be a string or null when provided.`,
+      };
+    }
+  }
+  if (
+    config.rules.leaveBridgeEveryDays !== undefined &&
+    config.rules.leaveBridgeEveryDays !== 1 &&
+    config.rules.leaveBridgeEveryDays !== 2 &&
+    config.rules.leaveBridgeEveryDays !== 3
+  ) {
+    return {
+      ok: false,
+      error: 'Config rules.leaveBridgeEveryDays must be 1, 2, or 3 when provided.',
+    };
+  }
+
   if (
     config.cmsCompletedOffset !== undefined &&
     (typeof config.cmsCompletedOffset !== 'number' ||
